@@ -100,6 +100,24 @@ def _squat_proof_fallback(bind_path: Path) -> Path:
     return path
 
 
+async def _refuse_live_listener(bind_path: Path, node: os.stat_result) -> None:
+    """Raise EADDRINUSE unless the socket at ``bind_path`` is provably stale: a second gateway can
+    overlap this one, and unlinking its live listener would orphan every client of it."""
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_unix_connection(str(bind_path)), timeout=0.5)
+    except (ConnectionRefusedError, FileNotFoundError):
+        pass  # left by a process that already exited
+    except TimeoutError as exc:
+        raise OSError(errno.EADDRINUSE, "cannot prove control socket is stale", str(bind_path)) from exc
+    else:
+        writer.close()
+        await writer.wait_closed()
+        raise OSError(errno.EADDRINUSE, "control socket already has a live owner", str(bind_path))
+    after = bind_path.lstat()
+    if (after.st_dev, after.st_ino) != (node.st_dev, node.st_ino):
+        raise OSError(errno.EADDRINUSE, "control socket was replaced while probing it", str(bind_path))
+
+
 def _publish_pointer(pointer_file: Path, bind_path: Path) -> None:
     """Replace ``pointer_file`` with one naming ``bind_path``, atomically: the listener is already
     accepting, so a client polling for it may read the pointer at any instant, and an empty or
@@ -297,11 +315,13 @@ class GatewayControlServer:
         if bind_path.is_symlink():
             raise PermissionError("control socket cannot be a symlink")
         # We only get here after winning the PID-file O_EXCL race, so any existing
-        # file is stale or a collision — never a live sibling.
+        # file should be stale or a collision; still prove a socket is dead before unlinking it.
         if bind_path.exists():
             node = bind_path.lstat()
             if node.st_uid != os.getuid():  # windows-footgun: ok — POSIX listener
                 raise PermissionError("control socket belongs to another user")
+            if stat.S_ISSOCK(node.st_mode):
+                await _refuse_live_listener(bind_path, node)
             try:
                 bind_path.unlink()
             except OSError as exc:

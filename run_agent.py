@@ -177,6 +177,14 @@ def _review_should_defer(agent: Any, task_cfg: Optional[dict[str, Any]]) -> bool
     return defer_mode(task_cfg) == "auto" and review_targets_managed_local(agent, task_cfg)
 
 
+def _fleet_quiet_active() -> bool:
+    try:
+        from gateway.fleet_quiet import is_active
+        return is_active()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _review_queue_key(agent: Any) -> str:
     return str(getattr(agent, "session_id", None) or id(agent))
 
@@ -833,7 +841,7 @@ class AIAgent(
             kwargs["media"] = _media_arg(media)  # keeps parts prepare_review_media built
         from agent.voice_turn_route import review_reasoning_scope
         with review_reasoning_scope(self):
-            if focus is None and not explicit and _review_should_defer(self, task_cfg):
+            if focus is None and not explicit and (_review_should_defer(self, task_cfg) or _fleet_quiet_active()):
                 from agent.review_idle_queue import QUEUE
                 QUEUE.enqueue(self, _review_queue_key(self), kwargs)
                 return

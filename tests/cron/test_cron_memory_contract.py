@@ -28,6 +28,12 @@ CURRENT INTENDED MATRIX (as of PR #91447, pinned here):
                                per-job/config toggle — the scheduler always
                                passes False.
 
+LOCAL CARRIED FIX (Olympus, 2026-12-02, operator decision to cut unattended token cost):
+  per-job ``"skip_memory": true`` in jobs.json -> skip_memory=True AND ``memory`` added to
+  that job's disabled_toolsets, so MEMORY.md/USER.md stay out of its prompt. Any other value
+  (absent, false, "true") keeps the default above. Pinned by
+  test_per_job_skip_memory_opt_out below.
+
 ANY future flip of this behavior MUST consciously edit this test and cite
 the issue/PR that decided the flip in the module docstring above, extending
 the flip history. Do not "fix" a failure here by inverting an assertion
@@ -39,7 +45,7 @@ scheduler passes to AIAgent (patched at ``run_agent.AIAgent``, matching
 tests/cron/test_scheduler.py's pattern). The ON direction (default
 skip_memory=False, memory not denylisted, per-job memory toolset kept) is
 already pinned by tests/cron/test_scheduler.py::test_run_job_*memory*; this
-module pins the OFF direction and the "no per-job knob" rule.
+module pins the OFF direction and (Olympus local fix) the one per-job opt-out.
 """
 
 from __future__ import annotations
@@ -111,3 +117,23 @@ class TestCronMemoryContractOff:
             "config.yaml agent.disabled_toolsets must propagate 'memory' into "
             "the cron agent's denylist — the OFF direction of the contract"
         )
+
+    def test_per_job_skip_memory_opt_out(self, tmp_path):
+        """Local carried fix: ``skip_memory: true`` on ONE job keeps MEMORY.md/USER.md out of
+        that job only (skip_memory=True plus memory denied); other values keep the default."""
+        lean = {"id": "mem-lean", "name": "t", "prompt": "hi", "skip_memory": True,
+                "enabled_toolsets": ["memory", "file"]}
+        with _run_job_patches(tmp_path) as (fake_db, agent_cls):
+            _run_owned_job(lean, tmp_path, fake_db)
+        kwargs = agent_cls.call_args.kwargs
+        assert kwargs["skip_memory"] is True
+        assert "memory" in (kwargs["disabled_toolsets"] or [])
+        for value in (None, False, "true", 1):
+            job = {"id": "mem-default", "name": "t", "prompt": "hi"}
+            if value is not None:
+                job["skip_memory"] = value
+            with _run_job_patches(tmp_path) as (fake_db, agent_cls):
+                _run_owned_job(job, tmp_path, fake_db)
+            kwargs = agent_cls.call_args.kwargs
+            assert kwargs["skip_memory"] is False, value
+            assert "memory" not in (kwargs["disabled_toolsets"] or []), value

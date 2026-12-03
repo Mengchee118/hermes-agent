@@ -2439,6 +2439,12 @@ def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _Cro
     return setup
 
 
+def _job_skips_memory(job: dict) -> bool:
+    """True only when the job explicitly sets ``skip_memory: true`` (lean unattended jobs: every model
+    call re-sends the system prompt, so a large MEMORY.md/USER.md multiplies cost per tool step)."""
+    return (job or {}).get("skip_memory") is True
+
+
 def _construct_cron_agent(AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup, *, workdir, session_id, session_db, persistence=None):
     runtime = setup.runtime
     pr = _cfg.get("provider_routing") or {}
@@ -2463,12 +2469,14 @@ def _construct_cron_agent(AIAgent, job: dict, _cfg: dict, setup: _CronAgentSetup
         provider_sort=pr.get("sort"),
         openrouter_min_coding_score=(_cfg.get("openrouter") or {}).get("min_coding_score"),
         enabled_toolsets=_resolve_cron_enabled_toolsets(job, _cfg),
-        disabled_toolsets=_resolve_cron_disabled_toolsets(_cfg),
+        disabled_toolsets=_resolve_cron_disabled_toolsets(_cfg) + (["memory"] if _job_skips_memory(job) else []),
         quiet_mode=True,
         # Project context files only with a configured workdir; SOUL.md always.
         skip_context_files=not bool(workdir),
         load_soul_identity=True,
-        skip_memory=False,
+        # Per-job opt-out (local carried fix): ``"skip_memory": true`` in jobs.json keeps MEMORY.md/USER.md
+        # out of the prompt and denies the memory tool for that job only. Default stays False.
+        skip_memory=_job_skips_memory(job),
         skip_background_review=True,  # Cron has no human-in-the-loop need for skill/memory review forks (~30K tok/event)
         platform="cron",
         session_id=session_id,
